@@ -104,6 +104,13 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb{background:#37454f}
 /* La «S» del logo, en su cuadro blanco */
 .sb-logo.marca,.wk-logo.marca{background:#fff;overflow:hidden}
 .sb-logo.marca img,.wk-logo.marca img{width:100%;height:100%;display:block}
+/* La búsqueda del responsable en Gestión Humana, debajo del campo */
+.sug{margin-top:4px;border:1px solid var(--border);border-radius:10px;background:var(--surface);max-height:240px;overflow:auto;padding:4px}
+.sug button{display:block;width:100%;text-align:left;padding:7px 10px;border:0;border-radius:7px;background:none;color:var(--text);font:inherit;font-size:13px;cursor:pointer}
+.sug button:hover,.sug button.on{background:var(--surface-2)}
+.sug button:disabled{opacity:.55;cursor:default}
+.sug button small{display:block;font-size:11.5px;color:var(--text-3);margin-top:1px}
+.sug-nada{padding:8px 10px;font-size:12.5px;color:var(--text-3)}
 .sb-name{flex:1;min-width:0;color:#fff;font-size:12.5px;font-weight:700;line-height:1.15;letter-spacing:.04em}
 /* «Sistema de Gestión de Flota» en una sola línea */
 .sb-name small{display:block;color:#71838f;font-size:9px;font-weight:500;letter-spacing:.02em;text-transform:uppercase;margin-top:2px;
@@ -1338,7 +1345,7 @@ const DESDE_PANEL = !!PESTANA;
 /* ==========================================================================
    §0  UTILIDADES
    ========================================================================== */
-const VERSION = 'v1.2';   /* v1.1: las órdenes en Facturación (602) · v1.2: el emblema en la pestaña */
+const VERSION = 'v1.3';   /* v1.1: las órdenes (602) · v1.2: el emblema en la pestaña · v1.3: el responsable de Gestión Humana (604) */
 const PANEL_URL = 'https://panel.sinugravas.com';
 const OLVIDO_URL = PANEL_URL + '/#olvido';
 /* La conexión con Supabase: el mismo proyecto del Panel de control y de Flota.
@@ -1680,7 +1687,7 @@ const Adapt = {
     const productos = {};
     (x.tanques || []).forEach(t => { productos[t.producto] = { cap: +t.capacidad, min: +t.minimo, nivel: +t.nivel, activo: t.activo }; });
     const im = x.imagen || {};
-    return { id: x.id, nombre: x.nombre, ubicacion: x.ubicacion || '', admin: x.responsable || '', empresa: x.empresa === 'jdpr' ? 'jdpr' : 'sinugravas',
+    return { id: x.id, nombre: x.nombre, ubicacion: x.ubicacion || '', admin: x.responsable || '', adminRh: x.responsable_rh_id || null, empresa: x.empresa === 'jdpr' ? 'jdpr' : 'sinugravas',
       prefijo: x.prefijo, codigo: x.codigo || '',
       linkActivo: x.link_activo !== false, img: im.foto || im.icono ? im : null, editar: !!x.editar, productos,
       trabajadores: x.trabajadores || [], equipos: x.equipos || [], encargados: x.encargados || [] };
@@ -2089,17 +2096,27 @@ const V = {
     if (!Ops.est(UI.teEst)) UI.teEst = ests[0].id;
     const e = Ops.est(UI.teEst), vs = Datos.d.vales.filter(v => v.est === e.id), porRh = {}, porEq = {};
     vs.forEach(v => { porRh[v.rh] = (porRh[v.rh] || 0) + 1; if (v.estado === 'despachado' && v.desp && v.equipo.id) porEq[v.equipo.id] = (porEq[v.equipo.id] || 0) + v.desp.cant; });
-    const trabs = e.trabajadores.map(id => Datos.trab[id]).filter(Boolean).sort((a, b) => a.nombre.localeCompare(b.nombre));
+    const resp = e.adminRh ? Datos.trab[e.adminRh] : null;
+    const trabs = e.trabajadores.filter(id => !resp || id !== resp.rh_id).map(id => Datos.trab[id]).filter(Boolean).sort((a, b) => a.nombre.localeCompare(b.nombre));
     const eqs = e.equipos.map(id => Datos.eqs[id]).filter(Boolean).sort((a, b) => (a.placa || '').localeCompare(b.placa || ''));
+    /* El responsable de la estación siempre puede pedir: no se quita de aquí, se cambia en «Editar estación» */
+    const filaResp = t => '<tr><td class="mono nowrap">' + esc(Num.ced(t.cedula)) + '</td><td>' + esc(t.nombre) + ' <span class="pill p-blue">Responsable</span>' +
+      (t.activo ? '' : ' <span class="pill p-gray">Retirado</span>') + '<div class="fs11 txt-3">' +
+      esc([t.cargo, t.activo ? 'Siempre puede pedir en esta estación' : 'Retirado en Gestión Humana: no puede pedir'].filter(Boolean).join(' · ')) +
+      '</div></td><td class="num">' + (porRh[t.rh_id] || 0) + '</td>' + (conf ? '<td></td>' : '') + '</tr>';
     const quitar = (act, id) => conf ? '<td class="num"><button class="btn btn-sm btn-ghost btn-del btn-icon" data-act="' + act + '" data-id="' + attr(e.id) + '" data-x="' + attr(id) + '" title="Quitar de la estación" aria-label="Quitar de la estación">' + Icon('x', '', 13) + '</button></td>' : '';
     const boton = (act, txt) => conf ? '<span class="f1"></span><button class="btn btn-sm" data-act="' + act + '" data-id="' + attr(e.id) + '">' + Icon('plus', '', 13) + txt + '</button>' : '';
     return cab +
       '<div class="alert a-info mb16">' + Icon('info') + '<span>Los trabajadores salen de <b>Gestión Humana</b> y los vehículos y máquinas de <b>Flota</b>. ' +
-        (conf ? 'Aquí se escoge cuáles van en cada estación: solo esos trabajadores pueden pedir en su link. Quien no esté en Gestión Humana, primero lo registran allá.' : 'El administrador escoge cuáles van en cada estación.') + '</span></div>' +
+        (conf ? 'Aquí se escoge cuáles van en cada estación: solo esos trabajadores, y el responsable de la estación, pueden pedir en su link. Quien no esté en Gestión Humana, primero lo registran allá.'
+          : 'El administrador escoge cuáles van en cada estación. El responsable de la estación siempre puede pedir.') + '</span></div>' +
+      (conf && e.admin && !e.adminRh ? '<div class="alert a-warn mb16">' + Icon('warn') + '<span>El responsable de ' + esc(e.nombre) + ' (' + esc(e.admin) +
+        ') se escribió a mano. Escójalo de Gestión Humana en «Editar estación» para que pueda pedir en el link.</span></div>' : '') +
       (ests.length > 1 ? '<div class="toolbar"><select class="inp inp-sm" style="width:auto" data-f="teEst" aria-label="Estación">' + H.opciones(ests.map(x => [x.id, x.nombre]), e.id) + '</select></div>' : '') +
       '<div class="grid g2">' +
-        '<div class="card"><div class="card-h"><h3>Trabajadores</h3><span class="ch-sub">' + trabs.length + ' en ' + esc(e.nombre) + '</span>' + boton('agregarTrab', 'Agregar de Gestión Humana') + '</div>' +
-          (trabs.length ? '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Cédula</th><th>Nombre</th><th class="num">Vales</th>' + (conf ? '<th></th>' : '') + '</tr></thead><tbody>' +
+        '<div class="card"><div class="card-h"><h3>Trabajadores</h3><span class="ch-sub">' + (trabs.length + (resp ? 1 : 0)) + ' en ' + esc(e.nombre) + '</span>' + boton('agregarTrab', 'Agregar de Gestión Humana') + '</div>' +
+          (trabs.length || resp ? '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Cédula</th><th>Nombre</th><th class="num">Vales</th>' + (conf ? '<th></th>' : '') + '</tr></thead><tbody>' +
+            (resp ? filaResp(resp) : '') +
             trabs.map(t => '<tr><td class="mono nowrap">' + esc(Num.ced(t.cedula)) + '</td><td>' + esc(t.nombre) + (t.activo ? '' : ' <span class="pill p-gray">Retirado</span>') +
               '<div class="fs11 txt-3">' + esc(t.cargo) + '</div></td><td class="num">' + (porRh[t.rh_id] || 0) + '</td>' + quitar('quitarTrab', t.rh_id) + '</tr>').join('') + '</tbody></table></div>'
             : H.vacio('personas', 'Nadie todavía', conf ? 'Agregue a los trabajadores que pueden pedir en esta estación.' : 'Todavía no hay trabajadores escogidos para esta estación.')) + '</div>' +
@@ -2110,7 +2127,7 @@ const V = {
               '</div></td><td class="num">' + (porEq[q.flota_id] ? Num.l(porEq[q.flota_id]) : '—') + '</td>' + quitar('quitarEq', q.flota_id) + '</tr>').join('') + '</tbody></table></div>'
             : H.vacio('truck', 'Ninguno todavía', conf ? 'Agregue los vehículos y máquinas que tanquean en esta estación.' : 'Todavía no hay vehículos ni máquinas para esta estación.')) + '</div>' +
       '</div>' +
-      (conf ? '<div class="card mt16"><div class="card-h"><h3>Encargados</h3><span class="ch-sub">Las cuentas que despachan en ' + esc(e.nombre) + '</span>' + boton('agregarEnc', 'Agregar encargado') + '</div>' +
+      (conf ? '<div class="card mt16"><div class="card-h"><h3>Encargados</h3><span class="ch-sub">Usuarios con acceso a Operaciones que despachan en ' + esc(e.nombre) + '</span>' + boton('agregarEnc', 'Agregar encargado') + '</div>' +
         (e.encargados.length ? '<div class="tbl-wrap"><table class="tbl"><tbody>' + e.encargados.map(x => '<tr><td>' + Icon('user', '', 13) + ' ' + esc(x.nombre) + '</td>' +
           '<td class="num"><button class="btn btn-sm btn-ghost btn-del btn-icon" data-act="quitarEnc" data-id="' + attr(e.id) + '" data-x="' + attr(x.usuario) + '" title="Quitar de la estación" aria-label="Quitar de la estación">' + Icon('x', '', 13) + '</button></td></tr>').join('') +
           '</tbody></table></div>' : H.vacio('user', 'Sin encargados', 'Mientras no tenga, solo el administrador despacha en esta estación.')) + '</div>' : '');
@@ -2582,7 +2599,7 @@ const Form = {
   datosEst(e, img) {
     const productos = {};
     Ops.prods(e).forEach(k => { const p = e.productos[k]; productos[k] = { capacidad: this.gs(p.cap), minimo: this.gs(p.min) }; });
-    return { id: e.id, nombre: e.nombre, ubicacion: e.ubicacion, responsable: e.admin, empresa: e.empresa, imagen: img || {}, unidad: 'gal', productos };
+    return { id: e.id, nombre: e.nombre, ubicacion: e.ubicacion, responsable: e.admin, responsable_rh_id: e.adminRh, empresa: e.empresa, imagen: img || {}, unidad: 'gal', productos };
   },
   guardarImagen(btn) {
     const e = Ops.est(btn.dataset.id);
@@ -2614,8 +2631,9 @@ const Form = {
       cuerpo: '<div class="field"><label>Imagen</label><div id="mImg">' + H.imgElegir(this.img) + '</div></div>' +
         '<div class="row"><div class="field"><label for="mNom">Nombre</label><input class="inp" id="mNom" maxlength="60" value="' + attr(e ? e.nombre : '') + '" placeholder="Ej.: Estación La Esperanza" autofocus></div>' +
         '<div class="field"><label for="mUbi">Ubicación</label><input class="inp" id="mUbi" maxlength="80" value="' + attr(e ? e.ubicacion : '') + '" placeholder="Ej.: Frente de obra, kilómetro 12"></div></div>' +
-        '<div class="row"><div class="field"><label for="mAdm">Responsable de la estación</label><input class="inp" id="mAdm" maxlength="60" value="' + attr(e ? e.admin : '') + '" placeholder="Nombre de quien responde por la estación">' +
-          '<div class="hint">Sale en la tarjeta de la estación. Las cuentas que despachan se escogen en «Trabajadores y equipos», en Encargados.</div></div>' +
+        '<div class="row"><div class="field"><label for="mAdm">Responsable de la estación</label><input class="inp" id="mAdm" maxlength="60" autocomplete="off" value="' + attr(e ? e.admin : '') +
+          '" data-rh="' + attr(e && e.adminRh ? e.adminRh : '') + '" placeholder="Escriba el nombre o la cédula para buscarlo en Gestión Humana">' +
+          '<div class="sug" id="mAdmSug" hidden></div><div class="hint" id="mAdmHint">' + Form.respHint(e) + '</div></div>' +
         '<div class="field"><label for="mEmp">Compra a nombre de</label><select class="inp" id="mEmp">' + Object.keys(EMPRESAS).map(k =>
           '<option value="' + k + '"' + ((e ? e.empresa : 'sinugravas') === k ? ' selected' : '') + '>' + esc(EMPRESAS[k]) + '</option>').join('') + '</select>' +
           '<div class="hint">La empresa de las órdenes de compra de esta estación.</div></div></div>' +
@@ -2625,8 +2643,70 @@ const Form = {
           ORDEN_P.map(fila).join('') + '</tbody></table></div>' +
         '<div class="hint mt8">El nivel mínimo es el que prende el aviso de «nivel bajo». ' + (e ? 'El nivel actual no se cambia aquí: cambia con las entradas, los despachos y los ajustes.' : 'Después de creada, el nivel solo cambia con entradas, despachos y ajustes.') + '</div>',
       pie: '<button class="btn" data-act="cerrarModal">Cancelar</button><button class="btn btn-primary" data-act="guardarEstacion" data-id="' + attr(e ? e.id : '') + '">' + Icon('check', '', 14) + (e ? 'Guardar cambios' : 'Crear estación') + '</button>',
-      alAbrir: el => $$('[data-pk]', el).forEach(c => Form.filaProd(c))
+      alAbrir: el => { $$('[data-pk]', el).forEach(c => Form.filaProd(c)); Form.respIniciar(el); }
     });
+  },
+  /* El responsable de la estación: se busca en Gestión Humana mientras se escribe, por nombre o cédula,
+     sea del contrato o del lugar de trabajo que sea. Siempre puede pedir en el link de su estación */
+  respHint(e) {
+    if (e && e.adminRh) return 'Es de Gestión Humana. Siempre puede pedir en el link de esta estación con su cédula.';
+    if (e && e.admin) return 'Este nombre se escribió a mano. Búsquelo en Gestión Humana y escójalo de la lista.';
+    return 'Se busca en Gestión Humana. Siempre puede pedir en el link de esta estación con su cédula.';
+  },
+  async respLista() {
+    if (this.cache.has('rhTodos')) return this.cache.get('rhTodos');
+    const r = await Nube.rpc('combustible_traer_rh', {});
+    const l = ((r && r.trabajadores) || []).filter(t => t && t.rh_id != null && limpio(t.nombre)).map(t => ({ id: String(t.rh_id), nombre: limpio(t.nombre),
+      cedula: String(t.cedula || '').replace(/\D/g, ''), cargo: limpio(t.cargo), empresa: limpio(t.empresa), activo: t.activo !== false, n: norm(t.nombre) }));
+    this.cache.set('rhTodos', l);
+    return l;
+  },
+  respIniciar(el) {
+    const inp = $('#mAdm', el), caja = $('#mAdmSug', el), hint = $('#mAdmHint', el);
+    if (!inp || !caja) return;
+    this.cache.delete('rhTodos');   /* la lista se trae otra vez cada vez que se abre: si alguien se registró en Gestión Humana, ya sale */
+    let lista = null, sel = 0, vistos = [];
+    const sirve = p => p.activo && p.cedula.length >= 5;
+    const pintar = () => {
+      const q = norm(inp.value), dig = inp.value.replace(/\D/g, '');
+      if (q.length < 2 && dig.length < 3) { caja.hidden = true; return; }
+      if (!lista) { caja.innerHTML = '<div class="sug-nada">Buscando en Gestión Humana…</div>'; caja.hidden = false; return; }
+      const pal = q.split(' ').filter(Boolean);
+      vistos = lista.filter(p => (dig.length >= 3 && p.cedula.includes(dig)) || (pal.length && pal.every(w => p.n.includes(w))))
+        .sort((a, b) => (sirve(b) - sirve(a)) || a.nombre.localeCompare(b.nombre)).slice(0, 8);
+      sel = Math.min(sel, Math.max(vistos.length - 1, 0));
+      caja.innerHTML = vistos.length ? vistos.map((p, i) => '<button type="button" data-rhi="' + i + '"' + (i === sel && sirve(p) ? ' class="on"' : '') + (sirve(p) ? '' : ' disabled') + '><b>' +
+          esc(p.nombre) + '</b>' + (p.activo ? '' : ' <span class="pill p-gray">Retirado</span>') + '<small>' +
+          esc([p.cedula ? 'C.C. ' + Num.ced(p.cedula) : 'Sin cédula en Gestión Humana', p.cargo, p.empresa].filter(Boolean).join(' · ')) + '</small></button>').join('')
+        : '<div class="sug-nada">No aparece en Gestión Humana. Si es una persona nueva, primero la registran allá.</div>';
+      caja.hidden = false;
+    };
+    const escoger = p => {
+      if (!p || !sirve(p)) return;
+      inp.value = p.nombre; inp.dataset.rh = p.id; caja.hidden = true;
+      hint.textContent = 'De Gestión Humana' + (p.cargo ? ': ' + p.cargo : '') + '. Siempre puede pedir en el link de esta estación con su cédula.';
+    };
+    this.respLista().then(l => { lista = l; if (document.activeElement === inp && !inp.dataset.rh) pintar(); })
+      .catch(() => { hint.textContent = 'No se pudo traer la lista de Gestión Humana. Cierre y abra otra vez para intentarlo.'; caja.hidden = true; });
+    inp.addEventListener('input', () => { inp.dataset.rh = ''; sel = 0; hint.textContent = Form.respHint(null); pintar(); });
+    inp.addEventListener('focus', () => { if (!inp.dataset.rh) pintar(); });
+    inp.addEventListener('blur', () => setTimeout(() => { caja.hidden = true; }, 150));
+    inp.addEventListener('keydown', ev => {
+      if (caja.hidden || !vistos.length) return;
+      if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); sel = (sel + (ev.key === 'ArrowDown' ? 1 : vistos.length - 1)) % vistos.length; pintar(); }
+      else if (ev.key === 'Enter') { ev.preventDefault(); escoger(vistos[sel]); }
+      else if (ev.key === 'Escape') { ev.stopPropagation(); caja.hidden = true; }
+    });
+    caja.addEventListener('mousedown', ev => ev.preventDefault());
+    caja.addEventListener('click', ev => { const b = ev.target.closest('[data-rhi]'); if (b) escoger(vistos[Number(b.dataset.rhi)]); });
+  },
+  /* Al guardar: el escogido de la lista. Si se escribió el nombre exacto de una sola persona, esa.
+     Una estación de antes, con el nombre escrito a mano, se puede guardar sin cambiarlo ('') */
+  respElegido(inp, e, adm) {
+    if (inp.dataset.rh) return inp.dataset.rh;
+    if (e && !e.adminRh && norm(adm) === norm(e.admin)) return '';
+    const l = (this.cache.get('rhTodos') || []).filter(p => p.activo && p.cedula.length >= 5 && p.n === norm(adm));
+    return l.length === 1 ? l[0].id : false;
   },
   filaProd(c) {
     const tr = c.closest('tr');
@@ -2641,7 +2721,9 @@ const Form = {
     if (nom.length < 3) return Modal.err('Escriba el nombre de la estación.');
     if (Datos.d.estaciones.some(x => x !== e && norm(x.nombre) === norm(nom))) return Modal.err('Ya hay una estación con ese nombre.');
     if (ubi.length < 3) return Modal.err('Escriba la ubicación.');
-    if (adm.length < 3) return Modal.err('Escriba el nombre del responsable de la estación.');
+    if (adm.length < 3) return Modal.err('Escriba el nombre o la cédula del responsable y escójalo de la lista de Gestión Humana.');
+    const respRh = this.respElegido(q('#mAdm'), e, adm);
+    if (respRh === false) return Modal.err('Escoja al responsable de la lista de Gestión Humana: escriba el nombre o la cédula y oprima a la persona.');
     const productos = {};
     for (const k of ORDEN_P) {
       if (!q('[data-pk="' + k + '"]').checked) continue;
@@ -2660,7 +2742,7 @@ const Form = {
     if (!Object.keys(productos).length) return Modal.err('Escoja al menos un producto.');
     return this.guardando(btn, async () => {
       const emp = EMPRESAS[q('#mEmp').value] ? q('#mEmp').value : 'sinugravas';
-      const r = await Nube.rpc('combustible_estacion_guardar', { p: { id: e ? e.id : null, nombre: nom, ubicacion: ubi, responsable: adm, empresa: emp,
+      const r = await Nube.rpc('combustible_estacion_guardar', { p: { id: e ? e.id : null, nombre: nom, ubicacion: ubi, responsable: adm, responsable_rh_id: respRh || null, empresa: emp,
         imagen: this.img || {}, unidad: 'gal', productos } });
       if (!r || !r.ok) return Modal.err(this.motivo(r));
       Modal.cerrar();
