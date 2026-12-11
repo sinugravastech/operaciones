@@ -817,7 +817,7 @@ const DESDE_PANEL = !!PESTANA;
 /* ==========================================================================
    §0  UTILIDADES
    ========================================================================== */
-const VERSION = 'v1.0';
+const VERSION = 'v1.1';   /* v1.1: las órdenes en Facturación (602) */
 const PANEL_URL = 'https://panel.sinugravas.com';
 const OLVIDO_URL = PANEL_URL + '/#olvido';
 /* La conexión con Supabase: el mismo proyecto del Panel de control y de Flota.
@@ -1149,7 +1149,8 @@ const Adapt = {
   entrada(x) {
     return { id: x.id, est: x.estacion, prod: x.producto, cant: +x.cantidad, fecha: x.fecha, clase: x.clase, origen: x.origen || '', origenEst: x.origen_estacion || null,
       entre: !!x.entre_empresas, proveedor: x.proveedor || '',
-      valor: x.valor, iva: x.iva_incluido, soporte: x.soporte || '', archivo: x.archivo || null, orden: x.orden || null, movimiento: x.movimiento };
+      valor: x.valor, iva: x.iva_incluido, soporte: x.soporte || '', archivo: x.archivo || null, orden: x.orden || null, movimiento: x.movimiento,
+      proveedorId: x.proveedor_id || null, pedido: +x.pedido, unidad: x.unidad, anuladas: Array.isArray(x.anuladas) ? x.anuladas : [] };
   }
 };
 
@@ -1305,6 +1306,20 @@ H.avisos = v => {
     otro_combustible: 'Combustible distinto' }[a])).filter(Boolean);
   return t.length ? '<span class="vi-avs">' + t.map(x => '<span class="pill p-violet vi-av">' + esc(x) + '</span>').join('') + '</span>' : '';
 };
+/* La orden de una compra en Facturación: OC (SINUGRAVAS) u OP (JDPR, orden de pedido),
+   con sus botones para quien tenga editar en Facturación y en la estación */
+const ESTADO_OC = { ESPERANDO: 'Esperando cotización' };
+H.tipoOrden = x => { const e = x && Ops.est(x.est); return e && e.empresa === 'jdpr' ? 'orden de pedido' : 'orden de compra'; };
+H.orden = x => {
+  if (!x) return '';
+  const e = Ops.est(x.est), puede = Datos.compra && e && e.editar, o = x.orden;
+  const anul = (x.anuladas || []).map(a => esc(a.codigo || '') + (a.motivo ? ' (' + esc(a.motivo) + ')' : '')).join(' · ');
+  return (o ? '<span class="pill p-green">' + esc(o.codigo || '') + '</span> <span class="fs12">' + esc(ESTADO_OC[o.estado] || limpio(o.estado)) + '</span>' +
+        (puede ? ' <button class="btn btn-sm" data-act="anularOrden" data-id="' + attr(x.id) + '">Anular</button>' : '')
+      : '<span class="pill p-amber">Sin ' + H.tipoOrden(x) + '</span>' +
+        (puede ? ' <button class="btn btn-sm" data-act="hacerOrden" data-id="' + attr(x.id) + '">Hacer la orden</button>' : '')) +
+    (anul ? '<span class="s">Anulada' + ((x.anuladas || []).length > 1 ? 's' : '') + ': ' + anul + '</span>' : '');
+};
 /* El combustible que sale hacia otra estación de la plataforma */
 const tipoMov = H.tipo;
 H.tipo = m => m.tipo === 'traslado' ? '<span class="pill p-violet">Traslado</span>' : tipoMov(m);
@@ -1453,8 +1468,7 @@ const V = {
       if (m.tipo === 'inicial') return 'Nivel con el que arrancó el tanque<span class="s">' + esc(m.por || '') + '</span>';
       if (m.tipo === 'entrada') {
         const s = m.soporte || {}, x = Datos.entradaDe(m.id), compra = m.clase === 'compra';
-        return (compra ? 'Compra a: <b>' + esc(m.origen) + '</b> · ' + esc(Num.pesos(m.valor)) +
-            (x && x.orden ? ' · <span class="pill p-green">OC ' + esc(x.orden.numero || '') + '</span>' : ' <span class="pill p-amber">Sin orden de compra</span>')
+        return (compra ? 'Compra a: <b>' + esc(m.origen) + '</b> · ' + (m.valor == null ? 'sin valor' : esc(Num.pesos(m.valor))) + ' ' + H.orden(x)
           : 'Llegó de: <b>' + esc(m.origen) + '</b>' + (m.entre ? ' <span class="pill p-violet">Entre empresas</span>' : '')) +
           '<span class="s">Soporte: ' + esc(s.ref || (s.archivo ? 'archivo adjunto' : '—')) +
           (s.archivo ? ' · <a class="link" data-act="verSoporte" data-id="' + attr(m.id) + '">Ver archivo</a>' : '') + ' · Registró ' + esc(m.por || '') + '</span>';
@@ -1970,6 +1984,42 @@ const Form = {
     if (App.modo === 'admin') App.render();
   },
   motivo: r => (r && r.motivo) || SERVIDOR_MAL,
+  /* Los proveedores de Facturación (la orden necesita uno de esa lista). Se traen una vez.
+     Facturación los manda todos; para escoger, solo los activos que no se fusionaron con otro */
+  async proveedores() {
+    if (this.cache.has('provs')) return this.cache.get('provs');
+    const r = await Nube.rpc('facturacion_proveedores', {});
+    const todos = (Array.isArray(r) ? r : []).filter(p => p && p.id != null && limpio(p.nombre))
+      .map(p => ({ id: String(p.id), nombre: limpio(p.nombre), nit: limpio(p.nit), alias: (Array.isArray(p.alias) ? p.alias : []).map(a => limpio(a)).filter(Boolean),
+        activo: p.activo !== false, fus: p.fusionado_con ? String(p.fusionado_con) : null }));
+    const l = todos.filter(p => p.activo && !p.fus);
+    this.cache.set('provsTodos', todos);
+    this.cache.set('provs', l);
+    return l;
+  },
+  /* Por el nombre o por uno de sus otros nombres (alias) */
+  provDe(nom) {
+    const n = norm(nom), l = this.cache.get('provs') || [];
+    return n ? l.find(p => norm(p.nombre) === n) || l.find(p => p.alias.some(a => norm(a) === n)) || null : null;
+  },
+  /* Uno ya guardado: si se fusionó, el que quedó (Facturación ya da el último de la cadena) */
+  provPorId(id) {
+    const t = this.cache.get('provsTodos') || [], p = t.find(x => x.id === id), f = p && p.fus ? t.find(x => x.id === p.fus) : p;
+    return f && f.activo && !f.fus ? f : null;
+  },
+  provOpc: p => '<option value="' + attr(p.nombre) + '"' + (p.nit || p.alias.length ? ' label="' + attr([p.nit ? 'NIT ' + p.nit : '', p.alias.join(', ')].filter(Boolean).join(' · ')) + '"' : '') + '>',
+  /* Para la orden: el valor unitario al centavo y lo que no cuadra por el redondeo */
+  cuadre(valor, cant) {
+    const u = Math.round(valor / cant * 100) / 100, t = Math.round(cant * u * 100) / 100;
+    return { u, t, dif: Math.round((valor - t) * 100) / 100 };
+  },
+  cuadreTxt(valor, cant, uni) {
+    if (!(cant > 0)) return '';
+    if (!(valor > 0)) return 'Sin valor: la orden sale en 0 y Facturación lo pone después.';
+    const q = this.cuadre(valor, cant);
+    return 'Para la orden: ' + Num.f(cant, 3) + ' ' + (uni === 'L' ? 'L' : 'GAL') + ' a $ ' + Num.f(q.u, 2) + ' = <b>$ ' + Num.f(q.t, 2) + '</b>' +
+      (q.dif ? ' · diferencia de $ ' + Num.f(Math.abs(q.dif), 2) + ' por redondeo' : '');
+  },
   /* Las cantidades viajan en galones, como texto con punto y hasta tres decimales */
   gs: n => String(R3(n)),
   datosEst(e, img) {
@@ -2094,8 +2144,11 @@ const Form = {
           '<div class="field"><label for="mCant">Cantidad que llegó</label>' + H.cant('mCant', Unidad.ver(), '', ' placeholder="Ej.: 500" autofocus') + '</div></div>' +
         '<div class="alert a-info mb12" id="mTq"></div>' +
         '<div id="mCompra"' + (puedeComprar ? '' : ' hidden') + '><div class="row"><div class="field"><label for="mProv">Proveedor</label><input class="inp" id="mProv" list="dlProv" maxlength="120" autocomplete="off" placeholder="Nombre del proveedor">' + dl('dlProv', provs) + '</div>' +
-          '<div class="field"><label for="mValor">Valor total de la compra, con IVA (pesos)</label><input class="inp" id="mValor" inputmode="numeric" maxlength="15" autocomplete="off" placeholder="Ej.: 4.500.000"></div></div>' +
-          '<div class="hint mb12">La entrada queda «sin orden de compra» hasta que se haga la orden en Facturación.</div></div>' +
+          '<div class="field"><label for="mValor">Valor total de la compra, con IVA (pesos)</label><input class="inp" id="mValor" inputmode="numeric" maxlength="15" autocomplete="off" placeholder="Vacío si aún no lo sabe">' +
+          '<div class="hint">Si lo deja vacío, la orden sale sin valor y Facturación lo pone después.</div></div></div>' +
+          '<div class="alert a-warn mb12" id="mProvNo" hidden>' + Icon('warn') + '<span>Ese proveedor no está en Facturación: la entrada queda sin ' + H.tipoOrden({ est: e.id }) +
+            ' hasta que Facturación lo cree y se escoja de la lista.</span></div>' +
+          '<div class="hint mb12"><span id="mCuadre"></span><br><span>Al registrar la compra se hace la ' + H.tipoOrden({ est: e.id }) + ' en Facturación, en «Esperando cotización».</span></div></div>' +
         '<div id="mTras"' + (puedeComprar ? ' hidden' : '') + '>' +
           (otras.length ? '<div class="field"><label for="mOriEst">¿De dónde viene?</label><select class="inp" id="mOriEst"><option value="">De la mina o de otro lugar</option>' +
             otras.map(x => '<option value="' + attr(x.id) + '">' + esc(x.nombre) + '</option>').join('') + '</select></div>' : '') +
@@ -2125,6 +2178,18 @@ const Form = {
         };
         $('#mProd', el).addEventListener('change', upd);
         $('#mCant', el).addEventListener('input', upd);
+        /* La compra: el cuadre de la orden y si el proveedor está en Facturación */
+        const updC = () => {
+          const c = Form.cant('mCant', el), v = +$('#mValor', el).value.replace(/\D/g, ''), pv = limpio($('#mProv', el).value);
+          $('#mCuadre', el).innerHTML = Form.cuadreTxt(v, c.n, c.u);
+          $('#mProvNo', el).hidden = !(pv.length >= 3 && Form.cache.has('provs') && !Form.provDe(pv));
+        };
+        ['mCant', 'mValor', 'mProv'].forEach(i => $('#' + i, el).addEventListener('input', updC));
+        if (puedeComprar) Form.proveedores().then(l => {
+          const d = $('#dlProv', el);
+          if (d) d.innerHTML = l.map(Form.provOpc).join('');
+          updC();
+        }).catch(() => {});
         const oe = $('#mOriEst', el);
         if (oe) oe.addEventListener('change', () => { $('#mOriC', el).hidden = !!oe.value; upd(); });
         upd();
@@ -2161,7 +2226,7 @@ const Form = {
     if (!f || f > Fecha.hoy()) return Modal.err('Escoja la fecha en que llegó (hoy o antes).');
     if (f < q('#mFecha').min) return Modal.err('La fecha no puede ser de hace más de dos meses.');
     if (compra && prov.length < 3) return Modal.err('Escriba el nombre del proveedor.');
-    if (compra && (!valor || !(+valor > 0) || valor.length > 11)) return Modal.err('Escriba el valor total de la compra, en pesos.');
+    if (compra && valor && (!(+valor > 0) || valor.length > 11)) return Modal.err('Escriba el valor total de la compra en pesos, o déjelo vacío.');
     if (compra && !Datos.compra) return Modal.err('Las compras las registra quien tenga permiso de editar en Facturación.');
     /* Traslado desde otra estación de la plataforma: tiene que alcanzar allá */
     const oe = q('#mOriEst'), o = !compra && oe && oe.value ? Ops.est(oe.value) : null;
@@ -2183,14 +2248,85 @@ const Form = {
         await Nube.subir(ruta, a.blob, a.tipo);
         a.ruta = ruta;
       }
+      const pv = compra ? this.provDe(prov) : null;
       const r = await Nube.rpc('combustible_entrada', { p: { llave: this.llave, estacion: e.id, producto: k, cantidad: String(c.n), unidad: c.u, fecha: f, clase: this.clase,
-        origen: compra || o ? '' : ori, origen_estacion: o ? o.id : null, proveedor: compra ? prov : '', valor: compra ? valor : '', iva_incluido: compra ? iva : null,
-        soporte: ref, archivo: a ? a.ruta : null } });
+        origen: compra || o ? '' : ori, origen_estacion: o ? o.id : null, proveedor: compra ? (pv ? pv.nombre : prov) : '', proveedor_id: pv ? pv.id : null,
+        valor: compra ? valor : '', iva_incluido: compra ? iva : null, soporte: ref, archivo: a ? a.ruta : null } });
       if (!r || !r.ok) return Modal.err(this.motivo(r));
       Modal.cerrar();
+      /* La orden en Facturación. Si no se puede, la entrada queda registrada y se hace después */
+      if (compra) {
+        const tipo = H.tipoOrden({ est: e.id });
+        if (!pv) Toast.err('Entrada registrada, sin ' + tipo + ': el proveedor no está en Facturación.');
+        else {
+          let ro = null, falla = '';
+          try { ro = await Nube.rpc('combustible_orden', { p: { entrada: r.id } }); } catch (err) { falla = err.message || SERVIDOR_MAL; }
+          if (ro && ro.ok) Toast.ok('Entrada registrada y ' + tipo + ' ' + (ro.orden.codigo || '') + ' hecha: queda en «Esperando cotización».');
+          else Toast.err('La entrada quedó registrada, pero la ' + tipo + ' no se hizo: ' + (falla || this.motivo(ro)) + ' Puede hacerla desde Movimientos.');
+        }
+        return this.alDia();
+      }
       Toast.ok(r.ya ? 'Esa entrada ya estaba registrada.' : o
         ? 'Traslado registrado: ' + PRODUCTOS[k].el + ' de ' + e.nombre + ' subió a ' + Num.l(+r.nivel) + ' y el de ' + o.nombre + ' bajó a ' + Num.l(+r.nivel_origen) + '.'
         : 'Entrada registrada: ' + PRODUCTOS[k].el + ' de ' + e.nombre + ' subió a ' + Num.l(+r.nivel) + '.');
+      await this.alDia();
+    });
+  },
+
+  /* Hacer la orden de una compra que quedó sin orden */
+  async hacerOrden(id) {
+    const x = Datos.d.entradas.find(y => y.id === id), e = x && Ops.est(x.est);
+    if (!x || !e) return Toast.err('Esa entrada ya no existe.');
+    if (!Datos.compra || !e.editar) return Toast.err('Las órdenes las hace quien tenga permiso de editar en Facturación y en la estación.');
+    let l = [];
+    try { l = await this.proveedores(); } catch (err) { return Toast.err(err.message || SERVIDOR_MAL); }
+    const tipo = H.tipoOrden(x), pv = (x.proveedorId && this.provPorId(x.proveedorId)) || this.provDe(x.proveedor);
+    Modal.abrir({
+      titulo: 'Hacer la ' + tipo, sub: esc(e.nombre) + ' · ' + esc(EMPRESAS[e.empresa] || ''),
+      cuerpo: '<div class="alert a-info mb12">' + Icon('info') + '<span>' + esc(PRODUCTOS[x.prod].txt) + ': ' + esc(Num.f(x.pedido, 3)) + ' ' + (x.unidad === 'L' ? 'L' : 'gal') +
+          ' · ' + (x.valor == null ? 'sin valor (lo pone Facturación)' : esc(Num.pesos(x.valor)) + ' con IVA') + ' · llegó el ' + esc(Fecha.num(x.fecha)) + '</span></div>' +
+        '<div class="field"><label for="mProvO">Proveedor (de la lista de Facturación)</label><input class="inp" id="mProvO" list="dlProvO" maxlength="120" autocomplete="off" value="' +
+          attr(pv ? pv.nombre : x.proveedor) + '"><datalist id="dlProvO">' + l.map(Form.provOpc).join('') + '</datalist>' +
+          '<div class="hint">Si no está en la lista, pídale a Facturación que lo cree.</div></div>' +
+        '<div class="hint mb12">' + this.cuadreTxt(+x.valor, x.pedido, x.unidad) + '<br><span>La orden queda en «Esperando cotización».</span></div>',
+      pie: '<button class="btn" data-act="cerrarModal">Cancelar</button><button class="btn btn-primary" data-act="guardarOrden" data-id="' + attr(x.id) + '" data-ocupado="Haciendo la orden…">Hacer la ' + tipo + '</button>'
+    });
+  },
+  guardarOrden(btn) {
+    const x = Datos.d.entradas.find(y => y.id === btn.dataset.id);
+    if (!x) return Modal.err('Esa entrada ya no existe.');
+    const pv = this.provDe(Modal.q('#mProvO').value);
+    if (!pv) return Modal.err('Escoja el proveedor de la lista de Facturación.');
+    return this.guardando(btn, async () => {
+      const r = await Nube.rpc('combustible_orden', { p: { entrada: x.id, proveedor_id: pv.id, proveedor: pv.nombre } });
+      if (!r || !r.ok) return Modal.err(this.motivo(r));
+      Modal.cerrar();
+      Toast.ok((r.ya ? 'Esa compra ya tenía la ' : 'Se hizo la ') + H.tipoOrden(x) + ' ' + (r.orden.codigo || '') + ': queda en «Esperando cotización».');
+      await this.alDia();
+    });
+  },
+  /* Anular la orden: solo mientras esté «Esperando cotización» (lo revisa Facturación) */
+  anularOrden(id) {
+    const x = Datos.d.entradas.find(y => y.id === id), e = x && Ops.est(x.est);
+    if (!x || !x.orden) return Toast.err('Esa compra no tiene orden.');
+    if (!Datos.compra || !e || !e.editar) return Toast.err('Las órdenes las anula quien tenga permiso de editar en Facturación y en la estación.');
+    Modal.abrir({
+      titulo: 'Anular la ' + H.tipoOrden(x) + ' ' + esc(x.orden.codigo || ''), sub: esc(e.nombre),
+      cuerpo: '<div class="alert a-warn mb12">' + Icon('warn') + '<span>Solo se anula mientras esté «Esperando cotización». Si ya tiene factura o pago, se anula en Facturación. La entrada de combustible no cambia: después puede hacer otra orden.</span></div>' +
+        '<div class="field mb0"><label for="mMotO">¿Por qué se anula?</label><textarea class="inp" id="mMotO" maxlength="300" rows="3" placeholder="Ej.: el proveedor mandó otra factura"></textarea></div>',
+      pie: '<button class="btn" data-act="cerrarModal">Cancelar</button><button class="btn btn-danger" data-act="confirmarAnularOrden" data-id="' + attr(x.id) + '" data-ocupado="Anulando…">Anular la orden</button>'
+    });
+  },
+  confirmarAnularOrden(btn) {
+    const x = Datos.d.entradas.find(y => y.id === btn.dataset.id), mot = limpio(Modal.q('#mMotO').value);
+    if (!x) return Modal.err('Esa entrada ya no existe.');
+    if (mot.length < 3) return Modal.err('Escriba por qué se anula la orden.');
+    return this.guardando(btn, async () => {
+      const r = await Nube.rpc('combustible_anular_orden', { p: { entrada: x.id, motivo: mot } });
+      if (!r || !r.ok) return Modal.err(this.motivo(r));
+      Modal.cerrar();
+      Toast.ok({ anulada: 'Se anuló la orden ' + (r.codigo || '') + '.', ya_estaba: 'La orden ' + (r.codigo || '') + ' ya estaba anulada en Facturación.',
+        no_estaba: 'La orden ' + (r.codigo || '') + ' no estaba en Facturación.' }[r.resultado] || 'Listo.');
       await this.alDia();
     });
   },
@@ -3096,6 +3232,10 @@ const Acc = {
   entrada(a) { Form.entrada(a.dataset.id); },
   claseEntrada(a) { Form.claseEntrada(a); },
   guardarEntrada(a) { Form.guardarEntrada(a); },
+  hacerOrden(a) { Form.hacerOrden(a.dataset.id); },
+  guardarOrden(a) { Form.guardarOrden(a); },
+  anularOrden(a) { Form.anularOrden(a.dataset.id); },
+  confirmarAnularOrden(a) { Form.confirmarAnularOrden(a); },
   ajuste(a) { Form.ajuste(a.dataset.id); },
   guardarAjuste(a) { Form.guardarAjuste(a); },
   /* Los vales */
